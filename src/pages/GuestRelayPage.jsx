@@ -430,11 +430,86 @@ export function GuestRelayPage({ onCreatedTransfer, addToast, transfers = [], on
     addToast('6-Digit PIN copied to clipboard!', 'info');
   };
 
-  const downloadFile = (file) => {
-    if (file.url) {
-      window.open(file.url, '_blank');
-    } else {
-      addToast(`Preparing download for "${file.originalName || file.name}"`, 'info');
+  const downloadFile = async (file) => {
+    const fileName = file.originalName || file.name || 'download';
+
+    try {
+      // 1. Handle base64 data URI (direct binary blob reconstruction)
+      if (file.url && file.url.startsWith('data:')) {
+        const parts = file.url.split(';base64,');
+        const contentType = parts[0].replace('data:', '') || file.mimeType || 'application/octet-stream';
+        const byteCharacters = atob(parts[1]);
+        const byteNumbers = new Array(byteCharacters.length);
+        for (let i = 0; i < byteCharacters.length; i++) {
+          byteNumbers[i] = byteCharacters.charCodeAt(i);
+        }
+        const byteArray = new Uint8Array(byteNumbers);
+        const blob = new Blob([byteArray], { type: contentType });
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+          document.body.removeChild(a);
+          URL.revokeObjectURL(blobUrl);
+        }, 1000);
+        addToast(`Downloaded "${fileName}"`, 'success');
+        return;
+      }
+
+      // 2. Handle remote URL (B2 presigned URL or /api stream)
+      if (file.url && (file.url.startsWith('http') || file.url.startsWith('/api') || file.url.startsWith('/'))) {
+        addToast(`Preparing download for "${fileName}"`, 'info');
+        try {
+          const res = await fetch(file.url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => {
+            document.body.removeChild(a);
+            URL.revokeObjectURL(blobUrl);
+          }, 1000);
+          addToast(`Downloaded "${fileName}"`, 'success');
+          return;
+        } catch (fetchErr) {
+          // Direct fallback to native anchor
+          const a = document.createElement('a');
+          a.href = file.url;
+          a.download = fileName;
+          a.target = '_blank';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => document.body.removeChild(a), 1000);
+          addToast(`Downloaded "${fileName}"`, 'success');
+          return;
+        }
+      }
+
+      // 3. Handle File / Blob preview
+      if (file.preview || file instanceof Blob || file instanceof File) {
+        const blobUrl = file.preview || URL.createObjectURL(file);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+          document.body.removeChild(a);
+          if (!file.preview) URL.revokeObjectURL(blobUrl);
+        }, 1000);
+        addToast(`Downloaded "${fileName}"`, 'success');
+        return;
+      }
+    } catch (err) {
+      console.error('Download error:', err);
+      addToast(`Failed to download "${fileName}"`, 'error');
     }
   };
 
@@ -1019,20 +1094,33 @@ export function GuestRelayPage({ onCreatedTransfer, addToast, transfers = [], on
                 {/* Files Payload Output */}
                 {retrievedItem.type === 'files' && retrievedItem.files && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                    {retrievedItem.files.map((file, i) => (
-                      <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-surface)', padding: '12px 16px', borderRadius: '14px', border: '1px solid var(--glass-border-subtle)' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          <File size={18} color="var(--accent-rose)" />
-                          <div>
-                            <div style={{ fontSize: '0.875rem', fontWeight: 650, color: 'var(--text-primary)' }}>{file.originalName || file.name}</div>
-                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{((file.size || 0) / (1024 * 1024)).toFixed(2)} MB</div>
+                    {retrievedItem.files.map((file, i) => {
+                      const isImg = file.mimeType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/i.test(file.originalName || file.name || '');
+                      return (
+                        <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-surface)', padding: '12px 16px', borderRadius: '14px', border: '1px solid var(--glass-border-subtle)', gap: '10px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, overflow: 'hidden' }}>
+                            {isImg && file.url ? (
+                              <img 
+                                src={file.url} 
+                                alt={file.originalName || 'Preview'} 
+                                style={{ width: '42px', height: '42px', objectFit: 'cover', borderRadius: '10px', border: '1px solid var(--glass-border)', flexShrink: 0 }} 
+                              />
+                            ) : (
+                              <div style={{ width: '42px', height: '42px', borderRadius: '10px', background: 'var(--bg-input)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                <File size={20} color="var(--accent-rose)" />
+                              </div>
+                            )}
+                            <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                              <div style={{ fontSize: '0.875rem', fontWeight: 650, color: 'var(--text-primary)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>{file.originalName || file.name}</div>
+                              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{((file.size || 0) / (1024 * 1024)).toFixed(2)} MB</div>
+                            </div>
                           </div>
+                          <button className="btn-pill btn-pill-dark" onClick={() => downloadFile(file)} style={{ padding: '8px 18px', fontSize: '0.8125rem', flexShrink: 0 }}>
+                            Download
+                          </button>
                         </div>
-                        <button className="btn-pill btn-pill-dark" onClick={() => downloadFile(file)} style={{ padding: '8px 18px', fontSize: '0.8125rem' }}>
-                          Download
-                        </button>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 

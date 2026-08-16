@@ -164,27 +164,87 @@ export function ReceiveModal({ isOpen, onClose, transfers = [], onBurnTransfer, 
     addToast('Text copied to clipboard', 'info');
   };
 
-  const downloadFile = (file) => {
-    if (file.url && (file.url.startsWith('http') || file.url.startsWith('/api'))) {
-      const a = document.createElement('a');
-      a.href = file.url;
-      a.download = file.originalName || file.name || 'download';
-      a.target = '_blank';
-      a.click();
-    } else if (file.preview) {
-      const a = document.createElement('a');
-      a.href = file.preview;
-      a.download = file.name || 'download';
-      a.click();
-    } else {
-      const blob = new Blob(['Sample payload data for ' + (file.originalName || file.name)], { type: file.mimeType || file.type });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.originalName || file.name;
-      a.click();
+  const downloadFile = async (file) => {
+    const fileName = file.originalName || file.name || 'download';
+
+    try {
+      // 1. Handle base64 data URI (direct binary blob reconstruction)
+      if (file.url && file.url.startsWith('data:')) {
+        const parts = file.url.split(';base64,');
+        const contentType = parts[0].replace('data:', '') || file.mimeType || 'application/octet-stream';
+        const byteCharacters = atob(parts[1]);
+        const byteNumbers = new Array(byteCharacters.length);
+        for (let i = 0; i < byteCharacters.length; i++) {
+          byteNumbers[i] = byteCharacters.charCodeAt(i);
+        }
+        const byteArray = new Uint8Array(byteNumbers);
+        const blob = new Blob([byteArray], { type: contentType });
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+          document.body.removeChild(a);
+          URL.revokeObjectURL(blobUrl);
+        }, 1000);
+        addToast(`Downloaded ${fileName}`, 'success');
+        return;
+      }
+
+      // 2. Handle remote URL (B2 presigned URL or /api stream)
+      if (file.url && (file.url.startsWith('http') || file.url.startsWith('/api') || file.url.startsWith('/'))) {
+        addToast(`Starting download for ${fileName}...`, 'info');
+        try {
+          const res = await fetch(file.url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => {
+            document.body.removeChild(a);
+            URL.revokeObjectURL(blobUrl);
+          }, 1000);
+          addToast(`Downloaded ${fileName}`, 'success');
+          return;
+        } catch (fetchErr) {
+          // Direct fallback to browser native anchor download
+          const a = document.createElement('a');
+          a.href = file.url;
+          a.download = fileName;
+          a.target = '_blank';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => document.body.removeChild(a), 1000);
+          addToast(`Downloaded ${fileName}`, 'success');
+          return;
+        }
+      }
+
+      // 3. Handle File / Blob preview
+      if (file.preview || file instanceof Blob || file instanceof File) {
+        const blobUrl = file.preview || URL.createObjectURL(file);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+          document.body.removeChild(a);
+          if (!file.preview) URL.revokeObjectURL(blobUrl);
+        }, 1000);
+        addToast(`Downloaded ${fileName}`, 'success');
+        return;
+      }
+    } catch (err) {
+      console.error('Download error:', err);
+      addToast(`Download failed: ${err.message}`, 'error');
     }
-    addToast(`Downloading ${file.originalName || file.name}`, 'success');
   };
 
   return (
@@ -341,25 +401,38 @@ export function ReceiveModal({ isOpen, onClose, transfers = [], onBurnTransfer, 
               {/* Files Payload */}
               {retrievedItem.type === 'files' && retrievedItem.files && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {retrievedItem.files.map((file, i) => (
-                    <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-input)', padding: '12px 14px', borderRadius: '12px', border: '1px solid var(--glass-border-subtle)' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <File size={18} color="var(--accent-rose)" />
-                        <div>
-                          <div style={{ fontSize: '0.8125rem', fontWeight: 650, color: 'var(--text-primary)' }}>{file.originalName || file.name}</div>
-                          <div style={{ fontSize: '0.6875rem', color: 'var(--text-muted)' }}>{((file.size || 0) / (1024 * 1024)).toFixed(2)} MB</div>
+                  {retrievedItem.files.map((file, i) => {
+                    const isImg = file.mimeType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/i.test(file.originalName || file.name || '');
+                    return (
+                      <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-input)', padding: '12px 14px', borderRadius: '12px', border: '1px solid var(--glass-border-subtle)', gap: '10px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, overflow: 'hidden' }}>
+                          {isImg && file.url ? (
+                            <img 
+                              src={file.url} 
+                              alt={file.originalName || 'Preview'} 
+                              style={{ width: '38px', height: '38px', objectFit: 'cover', borderRadius: '8px', border: '1px solid var(--glass-border)', flexShrink: 0 }} 
+                            />
+                          ) : (
+                            <div style={{ width: '38px', height: '38px', borderRadius: '8px', background: 'var(--bg-surface)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                              <File size={18} color="var(--accent-rose)" />
+                            </div>
+                          )}
+                          <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                            <div style={{ fontSize: '0.8125rem', fontWeight: 650, color: 'var(--text-primary)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>{file.originalName || file.name}</div>
+                            <div style={{ fontSize: '0.6875rem', color: 'var(--text-muted)' }}>{((file.size || 0) / (1024 * 1024)).toFixed(2)} MB</div>
+                          </div>
                         </div>
+                        <button 
+                          className="btn-pill btn-pill-dark"
+                          onClick={() => downloadFile(file)}
+                          style={{ padding: '6px 14px', fontSize: '0.75rem', flexShrink: 0 }}
+                        >
+                          <Download size={12} />
+                          <span>Download</span>
+                        </button>
                       </div>
-                      <button 
-                        className="btn-pill btn-pill-dark"
-                        onClick={() => downloadFile(file)}
-                        style={{ padding: '6px 14px', fontSize: '0.75rem' }}
-                      >
-                        <Download size={12} />
-                        <span>Download</span>
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 

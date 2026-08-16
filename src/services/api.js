@@ -3,7 +3,10 @@
  * Communicates with the Express + MongoDB + Backblaze B2 backend.
  */
 
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '') || '/api';
+const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const API_BASE = rawApiUrl 
+  ? (rawApiUrl.endsWith('/api') ? rawApiUrl : `${rawApiUrl}/api`)
+  : '/api';
 
 const TOKEN_KEY = 'aether_auth_token';
 const USER_KEY = 'aether_auth_user';
